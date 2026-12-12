@@ -4,7 +4,7 @@ use std::cell::{Cell, RefCell};
 
 use dispatch2::DispatchQueue;
 use objc2::rc::Retained;
-use objc2::runtime::{AnyClass, AnyObject, Imp, Sel};
+use objc2::runtime::{AnyClass, AnyObject, Bool, Imp, Sel};
 use objc2::{ClassType, DefinedClass, MainThreadOnly, Message, define_class, msg_send, sel};
 use objc2_foundation::{NSArray, NSData, NSObjectProtocol, NSPoint, NSRect, NSSize};
 use objc2_ui_kit::{
@@ -440,15 +440,22 @@ pub unsafe fn install(webview: &UIView, window: WebviewWindow) {
                 .constraintEqualToAnchor(&safe.trailingAnchor()),
             content
                 .bottomAnchor()
-                .constraintEqualToAnchor(&safe.bottomAnchor()),
+                .constraintEqualToAnchor(&host.bottomAnchor()),
         ]),
         mtm,
     );
     webview.setAutoresizingMask(UIViewAutoresizing::empty());
     webview.setTranslatesAutoresizingMaskIntoConstraints(false);
-    // The guide rests at the bottom safe area when a docked keyboard is absent.
-    // Floating/undocked keyboards do not reserve the entire viewport.
+    // Extend the webview to the bottom edge when a docked keyboard is absent,
+    // while still tracking the keyboard top when it appears (iOS 17+).
     let keyboard = host.keyboardLayoutGuide();
+    unsafe {
+        let supports_bottom_safe_area: Bool =
+            msg_send![&*keyboard, respondsToSelector: sel!(setUsesBottomSafeArea:)];
+        if supports_bottom_safe_area.as_bool() {
+            let _: () = msg_send![&*keyboard, setUsesBottomSafeArea: Bool::NO];
+        }
+    }
     let keyboard_constraint = webview
         .bottomAnchor()
         .constraintEqualToAnchor(&keyboard.topAnchor());
