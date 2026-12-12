@@ -46,7 +46,7 @@ jobs:
           set -euo pipefail
 
           is_export=0
-          is_archive=0
+          is_build_or_archive=0
           archive_path=""
           export_path=""
           prev=""
@@ -54,8 +54,8 @@ jobs:
           for arg in "$@"; do
             if [[ "$arg" == "-exportArchive" ]]; then
               is_export=1
-            elif [[ "$arg" == "archive" ]]; then
-              is_archive=1
+            elif [[ "$arg" == "archive" || "$arg" == "build" || "$arg" == "-scheme" ]]; then
+              is_build_or_archive=1
             fi
             if [[ "$prev" == "-archivePath" ]]; then
               archive_path="$arg"
@@ -83,9 +83,20 @@ jobs:
             exit 0
           fi
 
-          if [[ "$is_archive" == "1" ]]; then
-            echo "[unsigned-ipa-wrapper] Running unsigned xcodebuild archive..."
-            exec /usr/bin/xcodebuild "$@" \
+          if [[ "$is_build_or_archive" == "1" ]]; then
+            echo "[unsigned-ipa-wrapper] Running unsigned xcodebuild..."
+            filtered_args=()
+            for arg in "$@"; do
+              if [[ "$arg" == "-allowProvisioningUpdates" ]]; then
+                continue
+              fi
+              if [[ "$arg" == DEVELOPMENT_TEAM=* || "$arg" == CODE_SIGN_STYLE=* || "$arg" == CODE_SIGN_IDENTITY=* || "$arg" == PROVISIONING_PROFILE_SPECIFIER=* ]]; then
+                continue
+              fi
+              filtered_args+=("$arg")
+            done
+            exec /usr/bin/xcodebuild "${filtered_args[@]}" \
+              CODE_SIGN_STYLE=Manual \
               CODE_SIGNING_ALLOWED=NO \
               CODE_SIGNING_REQUIRED=NO \
               CODE_SIGN_IDENTITY="" \
