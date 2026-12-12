@@ -13,7 +13,7 @@ jobs:
       - uses: actions/checkout@v7
 
       - name: Check Xcode version
-        run: xcodebuild -version
+        run: /usr/bin/xcodebuild -version
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -35,55 +35,85 @@ jobs:
       - name: Enable HTTP access for standard mobile bundle
         run: ./scripts/ci/configure-mobile-http.sh enable ios
 
-      - name: Build frontend
-        run: pnpm run web:build
-
-      - name: Prepare iOS resources and version
+      - name: Install unsigned xcodebuild wrapper
         shell: bash
         run: |
           set -euo pipefail
-          rm -rf src-tauri/crates/tauritavern/gen/apple/assets
-          mkdir -p src-tauri/crates/tauritavern/gen/apple/assets/default
-          mkdir -p src-tauri/crates/tauritavern/gen/apple/assets/frontend-templates
-          cp -R default/. src-tauri/crates/tauritavern/gen/apple/assets/default/
-          cp -R src/scripts/templates/. src-tauri/crates/tauritavern/gen/apple/assets/frontend-templates/
+          wrapper_dir="$RUNNER_TEMP/unsigned-xcodebuild-bin"
+          mkdir -p "$wrapper_dir"
+          cat <<'EOF' > "$wrapper_dir/xcodebuild"
+          #!/usr/bin/env bash
+          set -euo pipefail
 
-          app_version="$(node -p 'JSON.parse(require("node:fs").readFileSync("src-tauri/crates/tauritavern/tauri.conf.json", "utf8")).version')"
-          info_plist="src-tauri/crates/tauritavern/gen/apple/tauritavern_iOS/Info.plist"
-          /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $app_version" "$info_plist"
-          /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $app_version" "$info_plist"
+          is_export=0
+          is_archive=0
+          archive_path=""
+          export_path=""
+          prev=""
 
-      - name: Archive unsigned iOS app
+          for arg in "$@"; do
+            if [[ "$arg" == "-exportArchive" ]]; then
+              is_export=1
+            elif [[ "$arg" == "archive" ]]; then
+              is_archive=1
+            fi
+            if [[ "$prev" == "-archivePath" ]]; then
+              archive_path="$arg"
+            elif [[ "$prev" == "-exportPath" ]]; then
+              export_path="$arg"
+            fi
+            prev="$arg"
+          done
+
+          if [[ "$is_export" == "1" ]]; then
+            echo "[unsigned-ipa-wrapper] Intercepting -exportArchive to create unsigned IPA..."
+            echo "[unsigned-ipa-wrapper] archive_path=$archive_path export_path=$export_path"
+            app_path="$archive_path/Products/Applications/TauriTavern.app"
+            if [[ ! -d "$app_path" ]]; then
+              app_path="$(find "$archive_path/Products/Applications" -maxdepth 1 -name '*.app' -print -quit)"
+            fi
+            test -d "$app_path"
+            mkdir -p "$export_path"
+            work_dir="$(mktemp -d)"
+            mkdir -p "$work_dir/Payload"
+            cp -R "$app_path" "$work_dir/Payload/"
+            (cd "$work_dir" && zip -qry "$export_path/TauriTavern.ipa" Payload)
+            rm -rf "$work_dir"
+            ls -lh "$export_path/TauriTavern.ipa"
+            exit 0
+          fi
+
+          if [[ "$is_archive" == "1" ]]; then
+            echo "[unsigned-ipa-wrapper] Running unsigned xcodebuild archive..."
+            exec /usr/bin/xcodebuild "$@" \
+              CODE_SIGNING_ALLOWED=NO \
+              CODE_SIGNING_REQUIRED=NO \
+              CODE_SIGN_IDENTITY="" \
+              DEVELOPMENT_TEAM="" \
+              PROVISIONING_PROFILE_SPECIFIER=""
+          fi
+
+          exec /usr/bin/xcodebuild "$@"
+          EOF
+          chmod +x "$wrapper_dir/xcodebuild"
+          echo "$wrapper_dir" >> "$GITHUB_PATH"
+
+      - name: Build unsigned iOS IPA via Tauri CLI
         shell: bash
         env:
           TAURITAVERN_IOS_POLICY_PROFILE: full
-          TAURITAVERN_SKIP_WEB_BUILD: "1"
         run: |
           set -euo pipefail
-          xcodebuild \
-            -project src-tauri/crates/tauritavern/gen/apple/tauritavern.xcodeproj \
-            -scheme tauritavern_iOS \
-            -configuration release \
-            -sdk iphoneos \
-            -destination "generic/platform=iOS" \
-            -archivePath "$RUNNER_TEMP/TauriTavern.xcarchive" \
-            CODE_SIGNING_ALLOWED=NO \
-            CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGN_IDENTITY="" \
-            DEVELOPMENT_TEAM="" \
-            PROVISIONING_PROFILE_SPECIFIER="" \
-            archive
+          node scripts/tauri-app.mjs ios build --verbose --ci
 
-      - name: Package unsigned IPA
+      - name: Collect unsigned IPA
         shell: bash
         run: |
           set -euo pipefail
-          app_path="$RUNNER_TEMP/TauriTavern.xcarchive/Products/Applications/TauriTavern.app"
-          test -d "$app_path"
-          mkdir -p "$RUNNER_TEMP/ipa/Payload"
-          cp -R "$app_path" "$RUNNER_TEMP/ipa/Payload/"
+          ipa_path="$(find src-tauri/crates/tauritavern/gen/apple/build -type f -name '*.ipa' -print -quit)"
+          test -n "$ipa_path"
           mkdir -p dist-ios
-          (cd "$RUNNER_TEMP/ipa" && zip -qry "$GITHUB_WORKSPACE/dist-ios/TauriTavern-iOS-unsigned.ipa" Payload)
+          cp "$ipa_path" dist-ios/TauriTavern-iOS-unsigned.ipa
           ls -lh dist-ios/TauriTavern-iOS-unsigned.ipa
 
       - name: Upload unsigned IPA artifact
